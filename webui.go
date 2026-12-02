@@ -65,7 +65,7 @@ func serveStyleCSS(w http.ResponseWriter, r *http.Request) {
 var (
 	scanRunning bool
 	scanMu      sync.Mutex
-	stopCh      = make(chan struct{})
+	stopCh      chan struct{}
 )
 
 func handleStart(w http.ResponseWriter, r *http.Request) {
@@ -81,14 +81,14 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scanRunning = true
+	stopCh = make(chan struct{}) // safe: only created when not running
 	scanMu.Unlock()
 
 	// Parse form data
 	_ = r.ParseForm()
 
-	cfg := globalConfig
+	cfg := getConfig()
 	if v := r.FormValue("targets"); v != "" {
-		// Write targets to temp file
 		_ = os.WriteFile("targets_web.txt", []byte(v), 0644)
 		cfg.TargetsFile = "targets_web.txt"
 	}
@@ -114,7 +114,7 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 		cfg.WordlistFile = v
 	}
 
-	globalConfig = cfg
+	setConfig(cfg)
 
 	// Reset stats
 	atomic.StoreInt64(&stats.extensionsFound, 0)
@@ -123,8 +123,6 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 	atomic.StoreInt64(&stats.vulnsFound, 0)
 	atomic.StoreInt64(&stats.totalTargets, 0)
 	atomic.StoreInt64(&stats.processedTargets, 0)
-
-	stopCh = make(chan struct{})
 
 	go func() {
 		defer func() {
@@ -216,7 +214,7 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
-		jsonResp(w, globalConfig)
+		jsonResp(w, getConfig())
 		return
 	}
 	if r.Method == "POST" {
@@ -225,7 +223,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		globalConfig = cfg
+		setConfig(cfg)
 		data, _ := json.MarshalIndent(cfg, "", "  ")
 		_ = os.WriteFile("config.json", data, 0644)
 		jsonResp(w, map[string]string{"status": "saved"})
@@ -254,7 +252,7 @@ func handleResults(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, results)
 }
 
-// --- SSE handler ---
+// --- SSE handler (multi-client via broadcaster) ---
 
 func handleSSE(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
@@ -268,13 +266,16 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
+	ch := sseBroadcaster.Subscribe()
+	defer sseBroadcaster.Unsubscribe(ch)
+
 	ctx := r.Context()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case event, ok := <-sseChannel:
+		case event, ok := <-ch:
 			if !ok {
 				return
 			}
