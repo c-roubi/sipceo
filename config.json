@@ -1,0 +1,12 @@
+{
+  "targets_file": "targets.txt",
+  "ext_range_from": 100,
+  "ext_range_to": 9999,
+  "transport": "udp",
+  "threads": 10,
+  "timeout": 15,
+  "test_call_number": "",
+  "proxy_file": "",
+  "mode": "full",
+  "wordlist_file": ""
+}

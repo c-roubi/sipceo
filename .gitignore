@@ -1,0 +1,5 @@
+sipceo
+sipceo.exe
+*.txt
+!targets.txt
+sip_discovery_cache.json

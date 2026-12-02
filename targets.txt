@@ -1,0 +1,16 @@
+# SipCeo V2 — Target List
+# Format:
+#   IP:Port              (UDP default)
+#   IP:Port:tcp          (explicit TCP)
+#   IP:Port:tls          (TLS)
+#   domain.com           (SRV discovery)
+#   192.168.1.0/24:5060  (CIDR sweep)
+#   192.168.1.1-50:5060  (range sweep)
+#
+# Examples:
+# 192.168.1.10:5060
+# 192.168.1.10:5060:tcp
+# 192.168.1.10:5061:tls
+# pbx.lab.local
+# 192.168.1.0/24:5060
+# 192.168.1.1-50:5060
