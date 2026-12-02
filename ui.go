@@ -285,6 +285,9 @@ function loadConfig(){
             document.getElementById("targets").placeholder="Using file: "+cfg.targets_file;
         }
     }).catch(function(){});
+    fetch("/api/targets").then(function(r){return r.json()}).then(function(d){
+        if(d.content){document.getElementById("targets").value=d.content;}
+    }).catch(function(){});
 }
 loadConfig();`
 

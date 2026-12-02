@@ -27,6 +27,7 @@ func startWebUI(port string) {
 	http.HandleFunc("/api/stop", handleStop)
 	http.HandleFunc("/api/stats", handleStats)
 	http.HandleFunc("/api/config", handleConfig)
+	http.HandleFunc("/api/targets", handleTargetsContent)
 	http.HandleFunc("/api/results", handleResults)
 
 	// SSE endpoint
@@ -210,6 +211,20 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 		"total_targets":     atomic.LoadInt64(&stats.totalTargets),
 		"processed_targets": atomic.LoadInt64(&stats.processedTargets),
 	})
+}
+
+func handleTargetsContent(w http.ResponseWriter, r *http.Request) {
+	cfg := getConfig()
+	filename := cfg.TargetsFile
+	if filename == "" {
+		filename = "targets.txt"
+	}
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		jsonResp(w, map[string]string{"content": ""})
+		return
+	}
+	jsonResp(w, map[string]string{"content": string(data)})
 }
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {
