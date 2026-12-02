@@ -259,7 +259,34 @@ function switchTab(tab,el){
             });
         }
     }
-})();`
+})();
+function loadConfig(){
+    fetch("/api/config").then(function(r){return r.json()}).then(function(cfg){
+        if(cfg.ext_range_from)document.getElementById("extFrom").value=cfg.ext_range_from;
+        if(cfg.ext_range_to)document.getElementById("extTo").value=cfg.ext_range_to;
+        if(cfg.threads)document.getElementById("threads").value=cfg.threads;
+        if(cfg.test_call_number)document.getElementById("testCall").value=cfg.test_call_number;
+        if(cfg.wordlist_file)document.getElementById("wordlist").value=cfg.wordlist_file;
+        if(cfg.transport){
+            var btns=document.querySelectorAll("#transportGroup .btn-option");
+            for(var i=0;i<btns.length;i++){
+                btns[i].classList.remove("active");
+                if(btns[i].dataset.value===cfg.transport)btns[i].classList.add("active");
+            }
+        }
+        if(cfg.mode){
+            var btns=document.querySelectorAll("#modeGroup .btn-option");
+            for(var i=0;i<btns.length;i++){
+                btns[i].classList.remove("active");
+                if(btns[i].dataset.value===cfg.mode)btns[i].classList.add("active");
+            }
+        }
+        if(cfg.targets_file&&cfg.targets_file!=="targets.txt"){
+            document.getElementById("targets").placeholder="Using file: "+cfg.targets_file;
+        }
+    }).catch(function(){});
+}
+loadConfig();`
 
 var styleCSS = `
 :root{--bg-primary:#0a0e17;--bg-secondary:#111827;--bg-card:#1a2332;--bg-input:#0d1520;--border:#1e2d3d;--text-primary:#e2e8f0;--text-secondary:#8892a4;--accent:#3b82f6;--accent-hover:#2563eb;--success:#10b981;--danger:#ef4444;--warning:#f59e0b;--call:#8b5cf6;--font:'Segoe UI',system-ui,-apple-system,sans-serif;--mono:'Cascadia Code','Fira Code','JetBrains Mono',monospace;--radius:8px}
