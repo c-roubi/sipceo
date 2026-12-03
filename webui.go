@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ============================================================================
@@ -29,6 +30,8 @@ func startWebUI(port string) {
 	http.HandleFunc("/api/config", handleConfig)
 	http.HandleFunc("/api/targets", handleTargetsContent)
 	http.HandleFunc("/api/results", handleResults)
+	http.HandleFunc("/api/report/html", handleReportHTML)
+	http.HandleFunc("/api/report/json", handleReportJSON)
 
 	// SSE endpoint
 	http.HandleFunc("/api/events", handleSSE)
@@ -126,11 +129,20 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 	atomic.StoreInt64(&stats.processedTargets, 0)
 
 	go func() {
+		startTime := time.Now()
+		var allResults []*AuditResult
+		var resultsMu sync.Mutex
+
 		defer func() {
+			endTime := time.Now()
+			// Generate reports
+			generateJSONReport(allResults, startTime, endTime, getConfig())
+			generateHTMLReport(allResults, startTime, endTime)
+
 			scanMu.Lock()
 			scanRunning = false
 			scanMu.Unlock()
-			emitSSE("complete", "[*] Scan complete")
+			emitSSE("complete", "[*] Scan complete — reports generated (report.html, report.json)")
 		}()
 
 		targets, err := parseTargets(cfg.TargetsFile)
@@ -162,7 +174,12 @@ func handleStart(w http.ResponseWriter, r *http.Request) {
 						if !ok {
 							return
 						}
-						auditTarget(t)
+						r := auditTarget(t)
+						if r != nil && r.Discovery != nil {
+							resultsMu.Lock()
+							allResults = append(allResults, r)
+							resultsMu.Unlock()
+						}
 					}
 				}
 			}()
@@ -299,6 +316,28 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func handleReportHTML(w http.ResponseWriter, r *http.Request) {
+	data, err := os.ReadFile("report.html")
+	if err != nil {
+		http.Error(w, "Report not generated yet. Run a scan first.", 404)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Disposition", "inline; filename=sipceo_report.html")
+	w.Write(data)
+}
+
+func handleReportJSON(w http.ResponseWriter, r *http.Request) {
+	data, err := os.ReadFile("report.json")
+	if err != nil {
+		http.Error(w, "Report not generated yet. Run a scan first.", 404)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=sipceo_report.json")
+	w.Write(data)
 }
 
 func jsonResp(w http.ResponseWriter, data interface{}) {
