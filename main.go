@@ -46,8 +46,8 @@ var defaultConfig = Config{
 	ExtRangeFrom: 100,
 	ExtRangeTo:   999,
 	Transport:    "udp",
-	Threads:      50,
-	Timeout:      5,
+	Threads:      200,
+	Timeout:      3,
 	Mode:         "full",
 	MaxRetries:   2,
 }
@@ -2832,9 +2832,13 @@ func compareVersions(a, b string) int {
 
 // runVulnScan runs all 20 vulnerability checks (V1-V20)
 func (v *VulnEngine) runVulnScan(ext string, challenge *DigestChallenge, banner string) []VulnResult {
+	// Determine fast mode: skip heavy network checks for large scans (>500 targets)
+	totalTargets := atomic.LoadInt64(&stats.totalTargets)
+	fastMode := totalTargets > 500
+
 	var results []VulnResult
 
-	// === CRITICAL CHECKS ===
+	// === CRITICAL CHECKS (always run) ===
 	// V1: No Auth
 	if r := v.checkNoAuth(ext); r != nil {
 		results = append(results, *r)
@@ -2847,9 +2851,11 @@ func (v *VulnEngine) runVulnScan(ext string, challenge *DigestChallenge, banner 
 	if r := v.checkIPTrust(ext); r != nil {
 		results = append(results, *r)
 	}
-	// V12: Toll Fraud
-	if r := v.checkTollFraud(ext); r != nil {
-		results = append(results, *r)
+	// V12: Toll Fraud — 3 INVITE attempts, skip in fast mode
+	if !fastMode {
+		if r := v.checkTollFraud(ext); r != nil {
+			results = append(results, *r)
+		}
 	}
 
 	// === HIGH CHECKS ===
@@ -2857,70 +2863,89 @@ func (v *VulnEngine) runVulnScan(ext string, challenge *DigestChallenge, banner 
 	if r := v.checkAnonInvite(ext); r != nil {
 		results = append(results, *r)
 	}
-	// V8: Registration Hijack
+	// V8: Registration Hijack (passive — just checks challenge params, always fast)
 	if r := v.checkRegistrationHijack(ext, challenge); r != nil {
 		results = append(results, *r)
 	}
 	// V13: Header Injection
-	if r := v.checkHeaderInjection(ext); r != nil {
-		results = append(results, *r)
+	if !fastMode {
+		if r := v.checkHeaderInjection(ext); r != nil {
+			results = append(results, *r)
+		}
 	}
 
 	// === MEDIUM CHECKS ===
-	// V4: Static Nonce
+	// V4: Static Nonce (passive, fast)
 	if r := v.checkStaticNonce(); r != nil {
 		results = append(results, *r)
 	}
-	// V5: Algorithm Downgrade
+	// V5: Algorithm Downgrade (passive, fast)
 	if r := v.checkAlgoDowngrade(ext, challenge); r != nil {
 		results = append(results, *r)
 	}
-	// V6: QOP Bypass
+	// V6: QOP Bypass (passive, fast)
 	if r := v.checkQOPBypass(ext, challenge); r != nil {
 		results = append(results, *r)
 	}
-	// V9: TLS Support
+	// V9: TLS Support (1 connection attempt, fast)
 	if r := v.checkTLSSupport(); r != nil {
 		results = append(results, *r)
 	}
 	// V11: Amplification
-	if r := v.checkAmplification(); r != nil {
-		results = append(results, *r)
+	if !fastMode {
+		if r := v.checkAmplification(); r != nil {
+			results = append(results, *r)
+		}
 	}
-	// V15: SRTP/Media Encryption
-	if r := v.checkMediaEncryption(ext); r != nil {
-		results = append(results, *r)
+	// V15: SRTP/Media Encryption — requires INVITE+SDP+CANCEL, skip in fast mode
+	if !fastMode {
+		if r := v.checkMediaEncryption(ext); r != nil {
+			results = append(results, *r)
+		}
 	}
 	// V17: Caller ID Spoofing
-	if r := v.checkCallerIDSpoof(ext); r != nil {
-		results = append(results, *r)
+	if !fastMode {
+		if r := v.checkCallerIDSpoof(ext); r != nil {
+			results = append(results, *r)
+		}
 	}
-	// V19: Brute Force Protection
-	if r := v.checkBruteForceProtection(ext); r != nil {
-		results = append(results, *r)
+	// V19: Brute Force Protection — 10 auth attempts (~10s), skip in fast mode
+	if !fastMode {
+		if r := v.checkBruteForceProtection(ext); r != nil {
+			results = append(results, *r)
+		}
 	}
-	// V20: Insecure WebSocket
-	if r := v.checkWebSocketSecurity(); r != nil {
-		results = append(results, *r)
+	// V20: Insecure WebSocket — port scan 8088/8089, skip in fast mode
+	if !fastMode {
+		if r := v.checkWebSocketSecurity(); r != nil {
+			results = append(results, *r)
+		}
 	}
 
 	// === LOW CHECKS ===
-	// V14: Weak Digest
+	// V14: Weak Digest (passive, fast)
 	if r := v.checkWeakDigest(challenge); r != nil {
 		results = append(results, *r)
 	}
-	// V16: Timing Leak
-	if r := v.checkTimingLeak(); r != nil {
-		results = append(results, *r)
+	// V16: Timing Leak — 6 round trips, skip in fast mode
+	if !fastMode {
+		if r := v.checkTimingLeak(); r != nil {
+			results = append(results, *r)
+		}
 	}
 
-	// === CVE MATCHING ===
+	// === CVE MATCHING (passive, always fast) ===
 	// V10: CVE Match (27 CVEs across 6 products, 2019-2025)
 	cveResults := v.checkCVE(banner)
 	results = append(results, cveResults...)
 
 	// V18: Information Disclosure (needs discovery response headers)
 	// This is called separately from the discovery phase
+
+	if fastMode {
+		emitSSE("info", fmt.Sprintf("[*] %s:%d fast vuln mode — skipped V12,V13,V15,V16,V17,V19,V20 (large scan %d targets)",
+			v.host, v.port, totalTargets))
+	}
 
 	return results
 }
@@ -3092,18 +3117,7 @@ func placeTestCall(session *RegisteredSession, destination string) *CallTestResu
 		Via:  makeVia(transport.Protocol()),
 	}
 
-	// Pre-emptive auth if we have credentials
-	if session.Password != "" && session.Realm != "" {
-		challenge := &DigestChallenge{
-			Realm:     session.Realm,
-			Nonce:     randomHex(16),
-			Algorithm: "MD5",
-			QOP:       "auth",
-		}
-		authHeader := buildAuthHeader(challenge, session.Username, session.Password, "INVITE", uri)
-		req.Headers["Authorization"] = authHeader
-	}
-
+	// Send initial INVITE without auth — let the server challenge us
 	raw, err := sendAndReceive(transport, buildSIPRequest(req), timeout)
 	if err != nil {
 		return nil
@@ -3111,20 +3125,40 @@ func placeTestCall(session *RegisteredSession, destination string) *CallTestResu
 
 	resp := parseSIPResponse(raw)
 
-	// Handle 407 Proxy-Authenticate by re-sending with Proxy-Authorization
-	if resp.StatusCode == 407 && resp.WWWAuth != nil && session.Password != "" {
+	// Handle 401 WWW-Authenticate by re-sending with Authorization
+	if resp.StatusCode == 401 && resp.WWWAuth != nil && session.Password != "" {
 		transport2, err2 := createTransport(session.Server, session.Port, session.Transport)
 		if err2 == nil {
 			defer transport2.Close()
 
-			proxyAuth := buildAuthHeader(resp.WWWAuth, session.Username, session.Password, "INVITE", uri)
+			authHeader := buildAuthHeader(resp.WWWAuth, session.Username, session.Password, "INVITE", uri)
 			req.CSeq = 2
-			req.Headers["Proxy-Authorization"] = proxyAuth
+			req.Headers["Authorization"] = authHeader
+			delete(req.Headers, "Proxy-Authorization")
 			req.Via = makeVia(transport2.Protocol())
 
 			raw2, err2 := sendAndReceive(transport2, buildSIPRequest(req), timeout)
 			if err2 == nil {
 				resp = parseSIPResponse(raw2)
+			}
+		}
+	}
+
+	// Handle 407 Proxy-Authenticate by re-sending with Proxy-Authorization
+	if resp.StatusCode == 407 && resp.WWWAuth != nil && session.Password != "" {
+		transport3, err3 := createTransport(session.Server, session.Port, session.Transport)
+		if err3 == nil {
+			defer transport3.Close()
+
+			proxyAuth := buildAuthHeader(resp.WWWAuth, session.Username, session.Password, "INVITE", uri)
+			req.CSeq = 3
+			req.Headers["Proxy-Authorization"] = proxyAuth
+			delete(req.Headers, "Authorization")
+			req.Via = makeVia(transport3.Protocol())
+
+			raw3, err3 := sendAndReceive(transport3, buildSIPRequest(req), timeout)
+			if err3 == nil {
+				resp = parseSIPResponse(raw3)
 			}
 		}
 	}
@@ -3148,8 +3182,16 @@ func placeTestCall(session *RegisteredSession, destination string) *CallTestResu
 		Reason:      resp.Reason,
 	}
 
+	// If we got 100 Trying, wait for the real response (180/183/200/4xx)
+	if resp.StatusCode == 100 {
+		raw2, err2 := transport.Receive(timeout)
+		if err2 == nil {
+			resp = parseSIPResponse(raw2)
+		}
+	}
+
 	switch resp.StatusCode {
-	case 100, 180, 183, 486:
+	case 100, 180, 183, 200, 486:
 		result.Success = true
 	default:
 		result.Success = false
@@ -3928,16 +3970,60 @@ func auditTarget(target Target) *AuditResult {
 	// Phase 2: Concurrent Enumeration (use REGISTER-only for speed on large ranges)
 	if mode == "full" || mode == "enumerate" {
 		totalExts := extTo - extFrom + 1
-		emitSSE("info", fmt.Sprintf("[*] %s:%d enumerating %d extensions (%d-%d)",
-			target.Host, target.Port, totalExts, extFrom, extTo))
+
+		// === FALSE POSITIVE 401 DETECTION ===
+		// Before enumerating all extensions, probe 5 random non-existent extensions.
+		// If >80% return 401, the server has alwaysauthreject=yes — it challenges
+		// every extension regardless of existence. Switch to common-only mode.
+		alwaysAuth := false
+		if totalExts > 50 {
+			probeExts := []string{"99731", "88542", "77319", "66284", "55197"}
+			auth401Count := 0
+			probeTotal := 0
+			for _, pExt := range probeExts {
+				enumEngine := NewEnumEngine(target.Host, target.Port, target.Protocol)
+				status, _ := enumEngine.enumRegister(pExt)
+				probeTotal++
+				if status == "EXISTS" || status == "BLOCKED" {
+					auth401Count++
+				}
+			}
+			if probeTotal > 0 && float64(auth401Count)/float64(probeTotal) >= 0.8 {
+				alwaysAuth = true
+				emitSSE("info", fmt.Sprintf("[!] %s:%d server challenges ALL extensions (alwaysauthreject=yes detected) — switching to common-only mode", target.Host, target.Port))
+			}
+		}
+
+		// If server challenges everything, only test 30 common extensions
+		commonExts := []int{
+			100, 101, 102, 103, 104, 105, 110, 111, 112, 150,
+			200, 201, 202, 203, 204, 205, 210, 300, 301, 400,
+			500, 501, 600, 700, 800, 1000, 1001, 2000, 6001, 8000,
+		}
+
+		var enumExtList []int
+		if alwaysAuth {
+			// Only test common extensions — skip the full 900-range enum
+			for _, ce := range commonExts {
+				enumExtList = append(enumExtList, ce)
+			}
+			emitSSE("info", fmt.Sprintf("[*] %s:%d enumerating %d common extensions only (false-positive filter active)",
+				target.Host, target.Port, len(enumExtList)))
+		} else {
+			for ext := extFrom; ext <= extTo; ext++ {
+				enumExtList = append(enumExtList, ext)
+			}
+			emitSSE("info", fmt.Sprintf("[*] %s:%d enumerating %d extensions (%d-%d)",
+				target.Host, target.Port, totalExts, extFrom, extTo))
+		}
 
 		// Use concurrent enumeration with worker goroutines
 		enumWorkers := 10
-		if totalExts < 100 {
+		if len(enumExtList) < 100 {
 			enumWorkers = 3
 		}
 
-		extCh := make(chan int, totalExts)
+		extCh := make(chan int, len(enumExtList))
 		var enumMu sync.Mutex
 		var enumWg sync.WaitGroup
 
@@ -3948,10 +4034,9 @@ func auditTarget(target Target) *AuditResult {
 				for ext := range extCh {
 					extStr := strconv.Itoa(ext)
 
-					// For large ranges: use REGISTER-only (fast)
-					// For small ranges: use full 5-method correlation
 					var enumResult EnumResult
-					if totalExts > 200 {
+					if len(enumExtList) > 200 && !alwaysAuth {
+						// Large range, no false-positive: use REGISTER-only (fast)
 						enumEngine := NewEnumEngine(target.Host, target.Port, target.Protocol)
 						status, conf := enumEngine.enumRegister(extStr)
 						enumResult = EnumResult{
@@ -3961,8 +4046,14 @@ func auditTarget(target Target) *AuditResult {
 							Methods:    []string{"REGISTER"},
 						}
 					} else {
+						// Small range or common-only: use full multi-method correlation
 						enumEngine := NewEnumEngine(target.Host, target.Port, target.Protocol)
 						enumResult = enumEngine.enumerateExtension(extStr)
+					}
+
+					// For alwaysAuth servers, require higher confidence or OPEN status
+					if alwaysAuth && enumResult.Status == "EXISTS" && enumResult.Confidence < 0.85 {
+						continue // Skip low-confidence hits on alwaysAuth servers
 					}
 
 					if enumResult.Status == "EXISTS" || enumResult.Status == "OPEN" {
@@ -3983,11 +4074,30 @@ func auditTarget(target Target) *AuditResult {
 			}()
 		}
 
-		for ext := extFrom; ext <= extTo; ext++ {
+		for _, ext := range enumExtList {
 			extCh <- ext
 		}
 		close(extCh)
 		enumWg.Wait()
+
+		// === POST-ENUM FALSE POSITIVE CAP ===
+		// If >50 extensions found on a single host, it's almost certainly false positives
+		// Cap to only the common ones for cracking
+		if len(result.Extensions) > 50 && !alwaysAuth {
+			emitSSE("info", fmt.Sprintf("[!] %s:%d %d extensions found — likely false positives, capping to common extensions",
+				target.Host, target.Port, len(result.Extensions)))
+			commonSet := make(map[string]bool)
+			for _, ce := range commonExts {
+				commonSet[strconv.Itoa(ce)] = true
+			}
+			var filtered []EnumResult
+			for _, er := range result.Extensions {
+				if commonSet[er.Extension] {
+					filtered = append(filtered, er)
+				}
+			}
+			result.Extensions = filtered
+		}
 
 		saveEnumeratedExtensions(target.Host, target.Port, result.Extensions)
 		emitSSE("info", fmt.Sprintf("[*] %s:%d enumeration done — %d extensions found",
@@ -4014,6 +4124,13 @@ func auditTarget(target Target) *AuditResult {
 		if len(extensionsToTest) == 0 {
 			emitSSE("info", fmt.Sprintf("[*] %s:%d no extensions to crack, skipping", target.Host, target.Port))
 			return result
+		}
+
+		// Safety cap: if more than 100 extensions to crack, limit to avoid wasting time
+		if len(extensionsToTest) > 100 {
+			emitSSE("info", fmt.Sprintf("[!] %s:%d %d extensions too many for cracking — capping to first 50",
+				target.Host, target.Port, len(extensionsToTest)))
+			extensionsToTest = extensionsToTest[:50]
 		}
 
 		emitSSE("info", fmt.Sprintf("[*] %s:%d cracking %d extensions", target.Host, target.Port, len(extensionsToTest)))
@@ -4165,10 +4282,10 @@ func loadConfig() Config {
 
 	_ = json.Unmarshal(data, &cfg)
 	if cfg.Threads == 0 {
-		cfg.Threads = 10
+		cfg.Threads = 200
 	}
 	if cfg.Timeout == 0 {
-		cfg.Timeout = 15
+		cfg.Timeout = 3
 	}
 	if cfg.Transport == "" {
 		cfg.Transport = "udp"
